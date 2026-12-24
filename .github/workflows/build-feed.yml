@@ -161,7 +161,7 @@ jobs:
         env:
           APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
         run: |
-          chmod +x ./scripts/publish-index.sh ./apk-tool/apk
+          chmod +x ./scripts/publish-index.sh
           ./scripts/publish-index.sh \
             "site" \
             "apk-tool" \
