@@ -16,7 +16,7 @@
 | 源码编译 | `vlmcsd`, `luci-app-vlmcsd`, `luci-i18n-vlmcsd-zh-cn` | OpenWrt SDK 编译 |
 | 本地打包为 APK | `luci-i18n-mwan3-custom-zh-cn` | `packages/luci-i18n-mwan3-custom-zh-cn` 编译 `.po -> .lmo` |
 | 本地打包为 APK | `adguardhome-bin` | `packages/adguardhome-bin` 打包官方预编译二进制至 `/usr/bin/AdGuardHome/AdGuardHome` |
-| 预编译 APK | `lucky`, `luci-app-lucky`, `luci-i18n-lucky-zh-cn` | 直接拉取官方 APK |
+| 预编译 APK | `lucky`, `luci-app-lucky`, `luci-i18n-lucky-zh-cn` | 本仓库 GitHub Release `prebuilt-lucky-v3.8.1`（镜像官方 v3.8.1 APK，避免国内 CDN 拦截） |
 | 预编译 APK | `luci-app-adguardhome-tk`, `luci-i18n-adguardhome-tk-zh-cn` | GitHub Releases 预编译 APK |
 | 预编译 APK | `mwan3`, `luci-app-mwan3` | GitHub Releases 预编译 APK |
 | 预编译 APK | `mosdns`, `luci-app-mosdns`, `luci-i18n-mosdns-zh-cn` | GitHub Releases 预编译压缩包 |
