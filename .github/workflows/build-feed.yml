@@ -1,0 +1,180 @@
+name: Build and Publish APK Feed
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "OpenWrt version (e.g. 25.12.6 or 'latest' for newest 25.12.x)"
+        required: false
+        type: string
+        default: "latest"
+  push:
+    branches:
+      - main
+    paths:
+      - "config/**"
+      - "packages/**"
+      - "scripts/**"
+      - ".github/workflows/build-feed.yml"
+  schedule:
+    # Weekly rebuild on Sunday 02:00 UTC to track new OpenWrt 25.12.x kernel vermagic
+    - cron: "0 2 * * 0"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-openwrt-feed"
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: Resolve OpenWrt Version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.resolve-ver.outputs.version }}
+    steps:
+      - name: Resolve OpenWrt Version
+        id: resolve-ver
+        shell: bash
+        run: |
+          req="${{ inputs.version }}"
+          default_major="25.12"
+          [ -n "$req" ] && [ "$req" != "latest" ] || req="$default_major"
+
+          versions=$(curl -fsSL --retry 3 https://downloads.openwrt.org/releases/ 2>/dev/null | \
+            grep -oE 'href="[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?/"' | \
+            sed 's/href="//;s/\///;s/"//' | sort -V || true)
+
+          if [ -z "$versions" ]; then
+            versions=$(git ls-remote --tags --refs https://github.com/openwrt/openwrt.git 2>/dev/null | awk -F'/' '{print $NF}' | sed 's/^v//' || true)
+          fi
+
+          resolved=""
+          if echo "$versions" | grep -qx "$req"; then
+            resolved="$req"
+          else
+            escaped_req="${req//./\\.}"
+            resolved=$(echo "$versions" | grep -E "^${escaped_req}\.[0-9]+" | grep -v 'rc' | sort -V | tail -n 1 || true)
+            if [ -z "$resolved" ]; then
+              resolved=$(echo "$versions" | grep -E "^${escaped_req}" | grep -v 'rc' | sort -V | tail -n 1 || true)
+            fi
+          fi
+
+          [ -n "$resolved" ] || resolved="${req:-25.12.6}"
+          echo "Resolved OpenWrt version: ${resolved}"
+          echo "version=${resolved}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build Feed APKs (${{ matrix.arch }}, OpenWrt ${{ needs.setup.outputs.version }})
+    needs: setup
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86
+            subtarget: "64"
+            arch: x86_64
+            export_apk_tool: true
+          - target: rockchip
+            subtarget: armv8
+            arch: aarch64_generic
+            export_apk_tool: false
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install SDK Host Dependencies
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential clang flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev libelf-dev bc cpio \
+            python3 python3-setuptools rsync swig unzip zlib1g-dev \
+            file wget curl zstd jq
+
+      - name: Build and Collect APKs
+        shell: bash
+        env:
+          EXPORT_APK_TOOL_DIR: ${{ matrix.export_apk_tool && format('{0}/apk-tool', github.workspace) || '' }}
+        run: |
+          chmod +x ./scripts/build-packages.sh
+          ./scripts/build-packages.sh \
+            "${{ matrix.target }}" \
+            "${{ matrix.subtarget }}" \
+            "${{ needs.setup.outputs.version }}" \
+            "dist/${{ matrix.arch }}"
+
+      - name: Upload Architecture APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: apks-${{ matrix.arch }}
+          path: dist/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload Host APK Tool
+        if: matrix.export_apk_tool
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-tool
+          path: apk-tool
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Sign Index & Publish to GitHub Pages
+    needs: [setup, build]
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download x86_64 APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: apks-x86_64
+          path: site/x86_64
+
+      - name: Download aarch64_generic APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: apks-aarch64_generic
+          path: site/aarch64_generic
+
+      - name: Download Host APK Tool
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-tool
+          path: apk-tool
+
+      - name: Generate Signed packages.adb Indexes
+        shell: bash
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          chmod +x ./scripts/publish-index.sh ./apk-tool/apk
+          ./scripts/publish-index.sh \
+            "site" \
+            "apk-tool" \
+            "${{ needs.setup.outputs.version }}"
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

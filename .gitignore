@@ -1,0 +1,17 @@
+# Build outputs & local test artifacts
+/build_*/
+/dist/
+/site/
+/apk-tool/
+*.pem
+*.pub
+*.apk
+*.adb
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
