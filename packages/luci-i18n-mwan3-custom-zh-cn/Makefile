@@ -25,9 +25,13 @@ define Build/Prepare
 endef
 
 define Build/Compile
-	PO2LMO="$$(command -v $(STAGING_DIR_HOSTPKG)/bin/po2lmo || command -v $(STAGING_DIR_HOST)/bin/po2lmo)"; \
-	[ -x "$$PO2LMO" ] || { echo "ERROR: po2lmo not found in staging_dir" >&2; exit 1; }; \
-	"$$PO2LMO" $(PKG_BUILD_DIR)/mwan3.zh-cn.po $(PKG_BUILD_DIR)/mwan3.zh-cn.lmo
+	if [ -x "$(STAGING_DIR_HOSTPKG)/bin/po2lmo" ]; then \
+		"$(STAGING_DIR_HOSTPKG)/bin/po2lmo" $(PKG_BUILD_DIR)/mwan3.zh-cn.po $(PKG_BUILD_DIR)/mwan3.zh-cn.lmo; \
+	elif [ -x "$(STAGING_DIR_HOST)/bin/po2lmo" ]; then \
+		"$(STAGING_DIR_HOST)/bin/po2lmo" $(PKG_BUILD_DIR)/mwan3.zh-cn.po $(PKG_BUILD_DIR)/mwan3.zh-cn.lmo; \
+	else \
+		echo "ERROR: po2lmo not found in staging_dir" >&2; exit 1; \
+	fi
 endef
 
 define Package/luci-i18n-mwan3-custom-zh-cn/install
