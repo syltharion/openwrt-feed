@@ -17,6 +17,10 @@ die() {
 [ -d "$SITE_DIR" ] || die "Site directory not found: ${SITE_DIR}"
 SITE_DIR="$(cd "$SITE_DIR" && pwd)"
 
+if [ -f "${APK_TOOL_DIR}/apk-tool.tar.gz" ]; then
+    tar -xzf "${APK_TOOL_DIR}/apk-tool.tar.gz" -C "${APK_TOOL_DIR}"
+fi
+
 # Restore executable permissions that GitHub Actions artifact zip may strip
 chmod +x "${APK_TOOL_DIR}/bin/apk" "${APK_TOOL_DIR}/bin/.apk.bin" "${APK_TOOL_DIR}/apk" "${APK_TOOL_DIR}/.apk.bin" 2>/dev/null || true
 find "${APK_TOOL_DIR}/lib" -maxdepth 1 -type f -name 'ld-linux-*.so*' -exec chmod +x {} + 2>/dev/null || true
@@ -46,8 +50,8 @@ run_apk() {
     "${APK_RUNNER[@]}" "$@"
 }
 
-APK_VER="$(run_apk --version 2>&1 | head -n 1 || true)"
-[ -n "$APK_VER" ] || die "Failed to execute apk binary: ${APK_RUNNER[*]}"
+APK_VER="$(run_apk --version 2>/dev/null | head -n 1 || true)"
+run_apk --version >/dev/null 2>&1 || die "Failed to execute apk binary: ${APK_RUNNER[*]}"
 log "Using apk binary: ${APK_RUNNER[*]} (${APK_VER})"
 
 KEY_TMP_DIR="$(mktemp -d)"

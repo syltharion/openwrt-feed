@@ -121,18 +121,21 @@ HOST_APK="${SDK_DIR}/staging_dir/host/bin/apk"
 [ -x "$HOST_APK" ] || die "Host apk binary not found in SDK: ${HOST_APK}"
 
 if [ -n "${EXPORT_APK_TOOL_DIR:-}" ]; then
-    mkdir -p "${EXPORT_APK_TOOL_DIR}/bin" "${EXPORT_APK_TOOL_DIR}/lib"
-    cp -vf "$HOST_APK" "${EXPORT_APK_TOOL_DIR}/bin/apk"
-    chmod 0755 "${EXPORT_APK_TOOL_DIR}/bin/apk"
+    mkdir -p "$EXPORT_APK_TOOL_DIR"
+    tmp_apk_stage="$(mktemp -d)"
+    mkdir -p "${tmp_apk_stage}/bin" "${tmp_apk_stage}/lib"
+    cp -af "$HOST_APK" "${tmp_apk_stage}/bin/apk"
     if [ -f "${SDK_DIR}/staging_dir/host/bin/.apk.bin" ]; then
-        cp -vf "${SDK_DIR}/staging_dir/host/bin/.apk.bin" "${EXPORT_APK_TOOL_DIR}/bin/.apk.bin"
-        chmod 0755 "${EXPORT_APK_TOOL_DIR}/bin/.apk.bin"
+        cp -af "${SDK_DIR}/staging_dir/host/bin/.apk.bin" "${tmp_apk_stage}/bin/.apk.bin"
     fi
     if [ -d "${SDK_DIR}/staging_dir/host/lib" ]; then
         find "${SDK_DIR}/staging_dir/host/lib" -maxdepth 1 \( -type f -o -type l \) -name '*.so*' \
-            -exec cp -af {} "${EXPORT_APK_TOOL_DIR}/lib/" \;
+            -exec cp -af {} "${tmp_apk_stage}/lib/" \;
     fi
-    log "Exported host apk tool to ${EXPORT_APK_TOOL_DIR}"
+    "${tmp_apk_stage}/bin/apk" --version || die "Staged apk tool failed self-test"
+    tar -czf "${EXPORT_APK_TOOL_DIR}/apk-tool.tar.gz" -C "$tmp_apk_stage" .
+    rm -rf "$tmp_apk_stage"
+    log "Exported self-tested host apk tarball to ${EXPORT_APK_TOOL_DIR}/apk-tool.tar.gz"
 fi
 
 cp -f feeds.conf.default feeds.conf
