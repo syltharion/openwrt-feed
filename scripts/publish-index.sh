@@ -17,19 +17,38 @@ die() {
 [ -d "$SITE_DIR" ] || die "Site directory not found: ${SITE_DIR}"
 SITE_DIR="$(cd "$SITE_DIR" && pwd)"
 
-APK_BIN="${APK_TOOL_DIR}/apk"
-if [ ! -x "$APK_BIN" ]; then
-    APK_BIN="$(command -v apk || true)"
-fi
-[ -n "$APK_BIN" ] && [ -x "$APK_BIN" ] || die "Executable apk binary not found in ${APK_TOOL_DIR}/apk or PATH"
+# Restore executable permissions that GitHub Actions artifact zip may strip
+chmod +x "${APK_TOOL_DIR}/bin/apk" "${APK_TOOL_DIR}/bin/.apk.bin" "${APK_TOOL_DIR}/apk" "${APK_TOOL_DIR}/.apk.bin" 2>/dev/null || true
+find "${APK_TOOL_DIR}/lib" -maxdepth 1 -type f -name 'ld-linux-*.so*' -exec chmod +x {} + 2>/dev/null || true
+
+APK_BIN=""
+for candidate in "${APK_TOOL_DIR}/bin/apk" "${APK_TOOL_DIR}/apk" "$(command -v apk || true)"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+        APK_BIN="$candidate"
+        break
+    fi
+done
+[ -n "$APK_BIN" ] || die "Executable apk binary not found in ${APK_TOOL_DIR} or PATH"
 APK_BIN="$(cd "$(dirname "$APK_BIN")" && pwd)/$(basename "$APK_BIN")"
 
-if [ -d "${APK_TOOL_DIR}/lib" ]; then
+APK_RUNNER=("$APK_BIN")
+if ! "$APK_BIN" --version >/dev/null 2>&1 && [ -d "${APK_TOOL_DIR}/lib" ]; then
     LIB_DIR="$(cd "${APK_TOOL_DIR}/lib" && pwd)"
-    export LD_LIBRARY_PATH="${LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    LD_SO="$(find "$LIB_DIR" -maxdepth 1 \( -type f -o -type l \) -name 'ld-linux-*.so*' | head -n 1 || true)"
+    if [ -n "$LD_SO" ] && [ -x "$LD_SO" ] && "$LD_SO" --library-path "$LIB_DIR" "$APK_BIN" --version >/dev/null 2>&1; then
+        APK_RUNNER=("$LD_SO" --library-path "$LIB_DIR" "$APK_BIN")
+    elif env LD_LIBRARY_PATH="${LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "$APK_BIN" --version >/dev/null 2>&1; then
+        APK_RUNNER=(env LD_LIBRARY_PATH="${LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "$APK_BIN")
+    fi
 fi
 
-log "Using apk binary: ${APK_BIN} ($("$APK_BIN" --version 2>&1 | head -n 1 || true))"
+run_apk() {
+    "${APK_RUNNER[@]}" "$@"
+}
+
+APK_VER="$(run_apk --version 2>&1 | head -n 1 || true)"
+[ -n "$APK_VER" ] || die "Failed to execute apk binary: ${APK_RUNNER[*]}"
+log "Using apk binary: ${APK_RUNNER[*]} (${APK_VER})"
 
 KEY_TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$KEY_TMP_DIR"' EXIT
@@ -69,7 +88,7 @@ for arch_dir in "${SITE_DIR}"/*; do
     (
         cd "$arch_dir"
         rm -f packages.adb
-        "$APK_BIN" mkndx \
+        run_apk mkndx \
             --allow-untrusted \
             --sign "$PRIV_KEY" \
             --output packages.adb \
@@ -77,7 +96,7 @@ for arch_dir in "${SITE_DIR}"/*; do
     )
 
     log "Verifying ${arch}/packages.adb signature..."
-    "$APK_BIN" verify --keys-dir "$PUB_KEY_DIR" "${arch_dir}/packages.adb" \
+    run_apk verify --keys-dir "$PUB_KEY_DIR" "${arch_dir}/packages.adb" \
         || die "Signature verification failed for ${arch}/packages.adb"
 done
 
