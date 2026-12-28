@@ -1,6 +1,9 @@
 # Build outputs & local test artifacts
+/.cache/
 /build_*/
+/cached_apks/
 /dist/
+/manifest/
 /site/
 /apk-tool/
 *.pem
@@ -9,6 +12,8 @@
 *.adb
 
 # OS & Editor
+__pycache__/
+*.pyc
 .DS_Store
 Thumbs.db
 *.swp

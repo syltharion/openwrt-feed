@@ -14,13 +14,31 @@ if [ -z "$TARGET" ] || [ -z "$SUBTARGET" ] || [ -z "$VERSION" ]; then
     exit 1
 fi
 
+ALLOW_PARTIAL_BUILD="${ALLOW_PARTIAL_BUILD:-0}"
+SKIP_FINAL_VERIFY="${SKIP_FINAL_VERIFY:-0}"
+SDK_CACHE_DIR="${SDK_CACHE_DIR:-${ROOT_DIR}/.cache/sdk}"
+SDK_DL_DIR="${SDK_DL_DIR:-}"
+
 log() {
     printf '[%s] %s\n' "$(date +'%T')" "$*"
+}
+
+warn() {
+    printf '::warning::[%s] %s\n' "$(date +'%T')" "$*" >&2
 }
 
 die() {
     printf '[%s] ERROR: %s\n' "$(date +'%T')" "$*" >&2
     exit 1
+}
+
+warn_or_die() {
+    if [ "$ALLOW_PARTIAL_BUILD" = "1" ]; then
+        warn "$*"
+        return 1
+    else
+        die "$*"
+    fi
 }
 
 case "$TARGET" in
@@ -71,7 +89,7 @@ resolve_github_tag() {
     if [ "$tag" = "latest" ]; then
         tag="$(curl -fsSI --retry 3 --retry-delay 2 "https://github.com/${repo}/releases/latest" \
             | grep -i '^location:' | head -n 1 | tr -d '\r' | sed -E 's|.*/tag/([^[:space:]]+).*|\1|' || true)"
-        [ -n "$tag" ] || die "Failed to resolve latest release tag for ${repo}"
+        [ -n "$tag" ] || return 1
     fi
     printf '%s\n' "$tag"
 }
@@ -79,8 +97,9 @@ resolve_github_tag() {
 FEEDS_CONF="${ROOT_DIR}/config/feeds.conf"
 PKGS_CONF="${ROOT_DIR}/config/packages.conf"
 
-mkdir -p "$OUT_DIR"
+mkdir -p "$OUT_DIR" "$SDK_CACHE_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+SDK_CACHE_DIR="$(cd "$SDK_CACHE_DIR" && pwd)"
 rm -rf "${OUT_DIR:?}"/*
 
 read_active_lines() {
@@ -96,25 +115,35 @@ if [ -z "$FEED_LINES" ]; then
     die "No active entries configured in ${FEEDS_CONF}"
 fi
 
-BASE_URL="https://downloads.openwrt.org/releases/${VERSION}/targets/${TARGET}/${SUBTARGET}"
-log "Resolving OpenWrt SDK archive from ${BASE_URL}/sha256sums..."
-SDK_FILE="$(curl -fsSL --retry 3 --retry-delay 2 "${BASE_URL}/sha256sums" \
-    | grep -oE 'openwrt-sdk-[^ *]+\.tar\.zst' | head -n 1 || true)"
-[ -n "$SDK_FILE" ] || die "Cannot find SDK archive in ${BASE_URL}/sha256sums"
-
 WORK_DIR="${ROOT_DIR}/build_sdk_${TARGET}_${SUBTARGET}"
 mkdir -p "$WORK_DIR"
+MANIFEST_OUT="${MANIFEST_OUT:-${WORK_DIR}/expected-${ARCH}.txt}"
+
+SDK_ARCHIVE="$(find "$SDK_CACHE_DIR" -maxdepth 1 -type f -name "openwrt-sdk-${VERSION}-${TARGET}-${SUBTARGET}_*.tar.zst" | head -n 1 || true)"
+if [ -z "$SDK_ARCHIVE" ] || [ ! -s "$SDK_ARCHIVE" ]; then
+    SDK_CACHE_DIR="$SDK_CACHE_DIR" bash "${SCRIPT_DIR}/download-sdk.sh" "$TARGET" "$SUBTARGET" "$VERSION"
+    SDK_ARCHIVE="$(find "$SDK_CACHE_DIR" -maxdepth 1 -type f -name "openwrt-sdk-${VERSION}-${TARGET}-${SUBTARGET}_*.tar.zst" | head -n 1 || true)"
+fi
+[ -n "$SDK_ARCHIVE" ] && [ -s "$SDK_ARCHIVE" ] || die "SDK archive not found in ${SDK_CACHE_DIR}"
+
+SDK_FILE="$(basename "$SDK_ARCHIVE")"
 SDK_DIR="${WORK_DIR}/${SDK_FILE%.tar.zst}"
 
 if [ ! -d "$SDK_DIR" ]; then
-    SDK_ARCHIVE="${WORK_DIR}/${SDK_FILE}"
-    log "Downloading SDK: ${BASE_URL}/${SDK_FILE}"
-    curl -fsSL --retry 3 --retry-delay 2 "${BASE_URL}/${SDK_FILE}" -o "$SDK_ARCHIVE" || die "Failed to download SDK archive"
+    log "Extracting SDK: ${SDK_ARCHIVE}"
     tar --zstd -xf "$SDK_ARCHIVE" -C "$WORK_DIR"
-    rm -f "$SDK_ARCHIVE"
 fi
 
 [ -d "$SDK_DIR" ] || die "Extracted SDK directory not found: ${SDK_DIR}"
+
+if [ -n "$SDK_DL_DIR" ]; then
+    mkdir -p "$SDK_DL_DIR"
+    SDK_DL_DIR="$(cd "$SDK_DL_DIR" && pwd)"
+    rm -rf "${SDK_DIR}/dl"
+    ln -sfn "$SDK_DL_DIR" "${SDK_DIR}/dl"
+    log "Linked SDK dl cache: ${SDK_DIR}/dl -> ${SDK_DL_DIR}"
+fi
+
 cd "$SDK_DIR"
 
 HOST_APK="${SDK_DIR}/staging_dir/host/bin/apk"
@@ -168,12 +197,11 @@ while IFS= read -r line || [ -n "$line" ]; do
 
             log "Fetching pkg-git '${pkg_dir}' from ${url}${ref:+ (${ref})}..."
             if [ -z "$ref" ]; then
-                git clone --depth=1 "$url" "$dest"
+                git clone --depth=1 "$url" "$dest" || { warn_or_die "Failed to clone ${url}"; continue; }
             elif [[ "$ref" =~ ^[0-9a-fA-F]{40}$ ]]; then
-                git clone "$url" "$dest"
-                git -C "$dest" checkout "$ref"
+                git clone "$url" "$dest" && git -C "$dest" checkout "$ref" || { warn_or_die "Failed to checkout ${url}@${ref}"; continue; }
             else
-                git clone --depth=1 --branch "$ref" "$url" "$dest"
+                git clone --depth=1 --branch "$ref" "$url" "$dest" || { warn_or_die "Failed to clone ${url} (${ref})"; continue; }
             fi
             HAS_LOCAL_CUSTOM_FEED=1
             ;;
@@ -188,22 +216,23 @@ while IFS= read -r line || [ -n "$line" ]; do
             mkdir -p "$CUSTOM_SRC_DIR"
 
             tmp_sparse="$(mktemp -d)"
+            sparse_ok=1
             if [ -n "$commit" ]; then
                 log "Sparse-cloning '${subdir}' as '${pkg_dir}' from ${url} (${branch}@${commit})..."
-                git init -q "$tmp_sparse"
-                git -C "$tmp_sparse" remote add origin "$url"
-                git -C "$tmp_sparse" sparse-checkout set "$subdir"
-                git -C "$tmp_sparse" fetch --depth=1 --filter=blob:none origin "$commit"
-                git -C "$tmp_sparse" checkout --detach FETCH_HEAD
+                git init -q "$tmp_sparse" \
+                    && git -C "$tmp_sparse" remote add origin "$url" \
+                    && git -C "$tmp_sparse" sparse-checkout set "$subdir" \
+                    && git -C "$tmp_sparse" fetch --depth=1 --filter=blob:none origin "$commit" \
+                    && git -C "$tmp_sparse" checkout --detach FETCH_HEAD || sparse_ok=0
             else
                 log "Sparse-cloning '${subdir}' as '${pkg_dir}' from ${url} (${branch})..."
-                git clone --depth=1 --filter=blob:none --sparse --branch "$branch" "$url" "$tmp_sparse"
-                git -C "$tmp_sparse" sparse-checkout set "$subdir"
+                git clone --depth=1 --filter=blob:none --sparse --branch "$branch" "$url" "$tmp_sparse" \
+                    && git -C "$tmp_sparse" sparse-checkout set "$subdir" || sparse_ok=0
             fi
-            [ -d "${tmp_sparse}/${subdir}" ] || {
+            if [ "$sparse_ok" -ne 1 ] || [ ! -d "${tmp_sparse}/${subdir}" ]; then
                 rm -rf "$tmp_sparse"
-                die "Sparse subdir not found: ${subdir} in ${url} (${branch}${commit:+@${commit}})"
-            }
+                warn_or_die "Sparse subdir fetch failed: ${subdir} in ${url} (${branch}${commit:+@${commit}})" || continue
+            fi
             rm -rf "$dest"
             mv "${tmp_sparse}/${subdir}" "$dest"
             rm -rf "$tmp_sparse"
@@ -225,7 +254,8 @@ while IFS= read -r line || [ -n "$line" ]; do
             [ "${#ftokens[@]}" -ge 7 ] || die "Invalid bin-pkg line in ${FEEDS_CONF}: ${line}"
             pkg_dir="${ftokens[1]}"
             repo="${ftokens[2]}"
-            tag="$(resolve_github_tag "$repo" "${ftokens[3]}")"
+            tag="$(resolve_github_tag "$repo" "${ftokens[3]}" || true)"
+            [ -n "$tag" ] || { warn_or_die "Failed to resolve tag for ${repo}"; continue; }
             asset_regex="${ftokens[4]//\{ARCH\}/${ARCH}}"
             asset_regex="${asset_regex//\{GOARCH\}/${GOARCH}}"
             tar_member="${ftokens[5]}"
@@ -237,25 +267,25 @@ while IFS= read -r line || [ -n "$line" ]; do
             assets="$(curl -fsSL --retry 3 --retry-delay 2 "https://github.com/${repo}/releases/expanded_assets/${tag}" \
                 | grep -oE "href=\"/${repo}/releases/download/[^\"]+\"" \
                 | sed -E 's|.*/([^/]+)"$|\1|' | sort -u || true)"
-            [ -n "$assets" ] || die "No release assets found in ${repo} release ${tag}"
+            [ -n "$assets" ] || { warn_or_die "No release assets found in ${repo} release ${tag}"; continue; }
 
             matched_asset="$(printf '%s\n' "$assets" | grep -E "$asset_regex" | head -n 1 || true)"
             if [ -z "$matched_asset" ]; then
-                log "Available assets in ${repo} (${tag}):"
-                printf '%s\n' "$assets" >&2
-                die "No asset matching '${asset_regex}' in ${repo} (${tag})"
+                warn_or_die "No asset matching '${asset_regex}' in ${repo} (${tag})" || continue
             fi
 
             tar_url="https://github.com/${repo}/releases/download/${tag}/${matched_asset}"
             log "Downloading binary tarball for local package '${pkg_dir}': ${tar_url}"
             tmp_tar_dir="$(mktemp -d)"
-            curl -fsSL --retry 3 --retry-delay 2 "$tar_url" -o "${tmp_tar_dir}/${matched_asset}" \
-                || { rm -rf "$tmp_tar_dir"; die "Failed to download ${tar_url}"; }
+            if ! curl -fsSL --retry 3 --retry-delay 2 "$tar_url" -o "${tmp_tar_dir}/${matched_asset}"; then
+                rm -rf "$tmp_tar_dir"
+                warn_or_die "Failed to download ${tar_url}" || continue
+            fi
             tar -xf "${tmp_tar_dir}/${matched_asset}" -C "$tmp_tar_dir"
 
             if [ ! -f "${tmp_tar_dir}/${tar_member}" ]; then
                 rm -rf "$tmp_tar_dir"
-                die "Expected archive member not found: ${tar_member} in ${tar_url}"
+                warn_or_die "Expected archive member not found: ${tar_member} in ${tar_url}" || continue
             fi
 
             dest="${CUSTOM_SRC_DIR}/${pkg_dir}"
@@ -266,7 +296,7 @@ while IFS= read -r line || [ -n "$line" ]; do
             cp -vf "${tmp_tar_dir}/${tar_member}" "${dest}/files/${dest_file_name}"
             chmod 0755 "${dest}/files/${dest_file_name}"
             rm -rf "$tmp_tar_dir"
-            [ -s "${dest}/files/${dest_file_name}" ] || die "Extracted binary is empty: ${dest}/files/${dest_file_name}"
+            [ -s "${dest}/files/${dest_file_name}" ] || { warn_or_die "Extracted binary is empty: ${dest}/files/${dest_file_name}"; continue; }
 
             clean_ver="${tag#v}"
             if [ -f "${dest}/Makefile" ] && [[ "$clean_ver" =~ ^[0-9] ]]; then
@@ -277,65 +307,74 @@ while IFS= read -r line || [ -n "$line" ]; do
         apk-release)
             [ "${#ftokens[@]}" -ge 5 ] || die "Invalid apk-release line in ${FEEDS_CONF}: ${line}"
             repo="${ftokens[1]}"
-            tag="$(resolve_github_tag "$repo" "${ftokens[2]}")"
             rpkg="${ftokens[3]}"
+            RELEASE_PKGS+=("$rpkg")
+            tag="$(resolve_github_tag "$repo" "${ftokens[2]}" || true)"
+            [ -n "$tag" ] || { warn_or_die "Failed to resolve tag for ${repo} (${rpkg})"; continue; }
             asset_regex="${ftokens[4]//\{ARCH\}/${ARCH}}"
 
             assets="$(curl -fsSL --retry 3 --retry-delay 2 "https://github.com/${repo}/releases/expanded_assets/${tag}" \
                 | grep -oE "href=\"/${repo}/releases/download/[^\"]+\.apk\"" \
                 | sed -E 's|.*/([^/]+)"$|\1|' | sort -u || true)"
-            [ -n "$assets" ] || die "No .apk assets found in ${repo} release ${tag}"
+            [ -n "$assets" ] || { warn_or_die "No .apk assets found in ${repo} release ${tag} (${rpkg})"; continue; }
 
             matched_asset="$(printf '%s\n' "$assets" | grep -E "$asset_regex" | head -n 1 || true)"
             if [ -z "$matched_asset" ]; then
-                log "Available .apk assets in ${repo} (${tag}):"
-                printf '%s\n' "$assets" >&2
-                die "No .apk asset matching '${asset_regex}' in ${repo} (${tag})"
+                warn_or_die "No .apk asset matching '${asset_regex}' in ${repo} (${tag}) for ${rpkg}" || continue
             fi
 
             apk_url="https://github.com/${repo}/releases/download/${tag}/${matched_asset}"
             log "Downloading prebuilt release APK (${rpkg}): ${apk_url}"
-            curl -fsSL --retry 3 --retry-delay 2 "$apk_url" -o "${OUT_DIR}/${matched_asset}" \
-                || die "Failed to download ${apk_url}"
-            normalize_apk_file "$HOST_APK" "${OUT_DIR}/${matched_asset}"
-            RELEASE_PKGS+=("$rpkg")
+            if curl -fsSL --retry 3 --retry-delay 2 "$apk_url" -o "${OUT_DIR}/${matched_asset}"; then
+                normalize_apk_file "$HOST_APK" "${OUT_DIR}/${matched_asset}"
+            else
+                rm -f "${OUT_DIR}/${matched_asset}"
+                warn_or_die "Failed to download ${apk_url}" || continue
+            fi
             ;;
         apk-url)
             [ "${#ftokens[@]}" -ge 3 ] || die "Invalid apk-url line in ${FEEDS_CONF}: ${line}"
             rpkg="${ftokens[1]}"
+            RELEASE_PKGS+=("$rpkg")
             apk_url="${ftokens[2]//\{ARCH\}/${ARCH}}"
             apk_base="$(basename "${apk_url%%\?*}")"
             [ -n "$apk_base" ] || die "Invalid apk-url filename in ${FEEDS_CONF}: ${line}"
 
             log "Downloading direct prebuilt APK (${rpkg}): ${apk_url}"
-            curl -fsSL --retry 3 --retry-delay 2 "$apk_url" -o "${OUT_DIR}/${apk_base}" \
-                || die "Failed to download ${apk_url}"
-            normalize_apk_file "$HOST_APK" "${OUT_DIR}/${apk_base}"
-            RELEASE_PKGS+=("$rpkg")
+            if curl -fsSL --retry 3 --retry-delay 2 "$apk_url" -o "${OUT_DIR}/${apk_base}"; then
+                normalize_apk_file "$HOST_APK" "${OUT_DIR}/${apk_base}"
+            else
+                rm -f "${OUT_DIR}/${apk_base}"
+                warn_or_die "Failed to download ${apk_url}" || continue
+            fi
             ;;
         apk-tarball)
             [ "${#ftokens[@]}" -ge 5 ] || die "Invalid apk-tarball line in ${FEEDS_CONF}: ${line}"
             repo="${ftokens[1]}"
-            tag="$(resolve_github_tag "$repo" "${ftokens[2]}")"
+            for rpkg in "${ftokens[@]:4}"; do
+                RELEASE_PKGS+=("$rpkg")
+            done
+            tag="$(resolve_github_tag "$repo" "${ftokens[2]}" || true)"
+            [ -n "$tag" ] || { warn_or_die "Failed to resolve tag for ${repo}"; continue; }
             asset_regex="${ftokens[3]//\{ARCH\}/${ARCH}}"
 
             assets="$(curl -fsSL --retry 3 --retry-delay 2 "https://github.com/${repo}/releases/expanded_assets/${tag}" \
                 | grep -oE "href=\"/${repo}/releases/download/[^\"]+\"" \
                 | sed -E 's|.*/([^/]+)"$|\1|' | sort -u || true)"
-            [ -n "$assets" ] || die "No release assets found in ${repo} release ${tag}"
+            [ -n "$assets" ] || { warn_or_die "No release assets found in ${repo} release ${tag}"; continue; }
 
             matched_asset="$(printf '%s\n' "$assets" | grep -E "$asset_regex" | head -n 1 || true)"
             if [ -z "$matched_asset" ]; then
-                log "Available assets in ${repo} (${tag}):"
-                printf '%s\n' "$assets" >&2
-                die "No asset matching '${asset_regex}' in ${repo} (${tag})"
+                warn_or_die "No asset matching '${asset_regex}' in ${repo} (${tag})" || continue
             fi
 
             tar_url="https://github.com/${repo}/releases/download/${tag}/${matched_asset}"
             log "Downloading prebuilt APK tarball: ${tar_url}"
             tmp_tar_dir="$(mktemp -d)"
-            curl -fsSL --retry 3 --retry-delay 2 "$tar_url" -o "${tmp_tar_dir}/${matched_asset}" \
-                || { rm -rf "$tmp_tar_dir"; die "Failed to download ${tar_url}"; }
+            if ! curl -fsSL --retry 3 --retry-delay 2 "$tar_url" -o "${tmp_tar_dir}/${matched_asset}"; then
+                rm -rf "$tmp_tar_dir"
+                warn_or_die "Failed to download ${tar_url}" || continue
+            fi
             tar -xf "${tmp_tar_dir}/${matched_asset}" -C "$tmp_tar_dir"
 
             extracted_count=0
@@ -347,11 +386,7 @@ while IFS= read -r line || [ -n "$line" ]; do
             done < <(find "$tmp_tar_dir" -type f -name '*.apk')
             rm -rf "$tmp_tar_dir"
 
-            [ "$extracted_count" -gt 0 ] || die "No .apk files found inside ${tar_url}"
-
-            for rpkg in "${ftokens[@]:4}"; do
-                RELEASE_PKGS+=("$rpkg")
-            done
+            [ "$extracted_count" -gt 0 ] || { warn_or_die "No .apk files found inside ${tar_url}"; continue; }
             ;;
         *)
             die "Unsupported feed type in ${FEEDS_CONF}: ${line}"
@@ -367,6 +402,12 @@ if [ -n "$PKG_LINES" ]; then
             [ -f "$mk" ] || continue
             sed -i -E 's|^include[[:space:]]+\.\./\.\./luci\.mk|include $(TOPDIR)/feeds/luci/luci.mk|' "$mk"
         done
+        if [ -x "${SCRIPT_DIR}/fix-colliding-release.sh" ]; then
+            bash "${SCRIPT_DIR}/fix-colliding-release.sh" \
+                --source-dir "$CUSTOM_SRC_DIR" \
+                --arch "$ARCH" \
+                --version "$VERSION" || true
+        fi
         printf 'src-link custom %s\n' "$CUSTOM_SRC_DIR" >> feeds.conf
         CUSTOM_FEEDS+=("custom")
     fi
@@ -427,21 +468,13 @@ EOF
     log "Running make defconfig..."
     make defconfig
 
-    log "Resolved Kconfig entries:"
-    grep -E '^(# )?CONFIG_ALL(_KMODS|_NONSHARED)?[= ]' .config || true
-    grep -E '^CONFIG_LUCI_LANG_zh' .config || true
-    for pkg in "${ALL_PKGS[@]}"; do
-        grep -E "^(# )?CONFIG_PACKAGE_${pkg}[= ]" .config || log "WARNING: CONFIG_PACKAGE_${pkg} not found in .config"
-    done
-
     JOBS="$(nproc 2>/dev/null || echo 4)"
     for spec in "${SPECS[@]}"; do
         feed="${spec%%:*}"
         subdir="${spec#*:}"
         pkg_path="package/feeds/${feed}/${subdir}"
         if [ ! -d "$pkg_path" ]; then
-            ls -la "package/feeds/${feed}" 2>/dev/null || true
-            die "Package directory not found: ${pkg_path}"
+            warn_or_die "Package directory not found: ${pkg_path}" || continue
         fi
 
         if grep -q 'po2lmo' "${pkg_path}/Makefile" 2>/dev/null && [ ! -x "${SDK_DIR}/staging_dir/hostpkg/bin/po2lmo" ] && [ ! -x "${SDK_DIR}/staging_dir/host/bin/po2lmo" ]; then
@@ -452,7 +485,9 @@ EOF
         log "Compiling ${pkg_path}..."
         if ! make "${pkg_path}/compile" -j"$JOBS"; then
             log "Parallel build failed for ${feed}/${subdir}, retrying with -j1 V=s for diagnostics..."
-            make "${pkg_path}/compile" -j1 V=s
+            if ! make "${pkg_path}/compile" -j1 V=s; then
+                warn_or_die "Compilation failed for ${pkg_path}" || continue
+            fi
         fi
     done
 
@@ -480,17 +515,30 @@ for apk_file in "${OUT_DIR}"/*.apk; do
     [ -f "$apk_file" ] && normalize_apk_file "$HOST_APK" "$apk_file"
 done
 
+if [ -x "${SCRIPT_DIR}/fix-colliding-release.sh" ]; then
+    bash "${SCRIPT_DIR}/fix-colliding-release.sh" \
+        --apk-dir "$OUT_DIR" \
+        --arch "$ARCH" \
+        --version "$VERSION" || true
+fi
+
 REQUIRED_PKGS=()
 [ "${#ALL_PKGS[@]}" -gt 0 ] && REQUIRED_PKGS+=("${ALL_PKGS[@]}")
 [ "${#RELEASE_PKGS[@]}" -gt 0 ] && REQUIRED_PKGS+=("${RELEASE_PKGS[@]}")
 
-for pkg in "${REQUIRED_PKGS[@]}"; do
-    if ! compgen -G "${OUT_DIR}/${pkg}-[0-9]*.apk" >/dev/null && ! compgen -G "${OUT_DIR}/${pkg}_*.apk" >/dev/null; then
-        log "Available .apk files in ${OUT_DIR}:"
-        ls -la "$OUT_DIR" || true
-        die "Missing expected APK for configured package: ${pkg}"
-    fi
-done
+mkdir -p "$(dirname "$MANIFEST_OUT")"
+printf '%s\n' "${REQUIRED_PKGS[@]}" | awk '!seen[$0]++' > "$MANIFEST_OUT"
+log "Wrote expected package manifest (${#REQUIRED_PKGS[@]} entries): ${MANIFEST_OUT}"
+
+if [ "$SKIP_FINAL_VERIFY" != "1" ]; then
+    for pkg in "${REQUIRED_PKGS[@]}"; do
+        if ! compgen -G "${OUT_DIR}/${pkg}-[0-9]*.apk" >/dev/null && ! compgen -G "${OUT_DIR}/${pkg}_*.apk" >/dev/null; then
+            log "Available .apk files in ${OUT_DIR}:"
+            ls -la "$OUT_DIR" || true
+            die "Missing expected APK for configured package: ${pkg}"
+        fi
+    done
+fi
 
 log "Collected APKs for ${ARCH} (${VERSION}):"
-ls -la "$OUT_DIR"
+ls -la "$OUT_DIR" || true

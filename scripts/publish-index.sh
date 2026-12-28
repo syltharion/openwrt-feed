@@ -89,15 +89,48 @@ for arch_dir in "${SITE_DIR}"/*; do
 
     ARCH_FOUND=1
     log "Generating signed APK index for ${arch}..."
-    (
-        cd "$arch_dir"
-        rm -f packages.adb
-        run_apk mkndx \
-            --allow-untrusted \
-            --sign "$PRIV_KEY" \
-            --output packages.adb \
-            *.apk
-    )
+
+    # 参考 OpenWrt-Add generate_index.sh：若遇单个损坏 .apk 自动剔除并重试，避免整架构索引崩溃
+    indexed=0
+    attempt=0
+    while [ "$attempt" -lt 5 ]; do
+        attempt=$((attempt + 1))
+        compgen -G "${arch_dir}/*.apk" >/dev/null || break
+
+        set +e
+        mkndx_out="$(
+            cd "$arch_dir"
+            rm -f packages.adb
+            run_apk mkndx --allow-untrusted --sign "$PRIV_KEY" --output packages.adb *.apk 2>&1
+        )"
+        mkndx_rc=$?
+        set -e
+
+        if [ "$mkndx_rc" -eq 0 ]; then
+            indexed=1
+            break
+        fi
+
+        printf '%s\n' "$mkndx_out" >&2
+        bad_files="$(printf '%s\n' "$mkndx_out" | sed -n 's/^ERROR:[[:space:]]*\([^: ]*\.apk\).*/\1/p' | sort -u || true)"
+        removed=0
+        for bf in $bad_files; do
+            target_file=""
+            if [ -f "$bf" ]; then
+                target_file="$bf"
+            elif [ -f "${arch_dir}/$(basename "$bf")" ]; then
+                target_file="${arch_dir}/$(basename "$bf")"
+            fi
+            if [ -n "$target_file" ]; then
+                echo "::warning::[${arch}] removing invalid apk: ${target_file}" >&2
+                rm -f "$target_file"
+                removed=1
+            fi
+        done
+        [ "$removed" -eq 1 ] || break
+    done
+
+    [ "$indexed" -eq 1 ] || die "Failed to create signed packages.adb index for ${arch}"
 
     log "Verifying ${arch}/packages.adb signature..."
     run_apk verify --keys-dir "$PUB_KEY_DIR" "${arch_dir}/packages.adb" \
@@ -115,11 +148,12 @@ BUILD_TIME="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>OpenWrt 25.12 Custom APK Feed</title>
+  <title>OpenWrt ${OPENWRT_VERSION} Custom APK Feed</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; color: #222; }
     code, pre { background: #f4f4f6; padding: 0.15rem 0.35rem; border-radius: 4px; }
     h2 { margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: 0.3rem; }
+    .meta { color: #666; font-size: 0.9em; margin-left: 0.5rem; }
   </style>
 </head>
 <body>
@@ -132,13 +166,15 @@ EOF
         arch="$(basename "$arch_dir")"
         [ "$arch" != "keys" ] || continue
         [ -f "${arch_dir}/packages.adb" ] || continue
-        printf '  <h2>%s</h2>\n' "$arch"
+        apk_count="$(find "$arch_dir" -maxdepth 1 -type f -name '*.apk' | wc -l | xargs)"
+        printf '  <h2>%s <span class="meta">(%s packages)</span></h2>\n' "$arch" "$apk_count"
         printf '  <p>Index: <a href="./%s/packages.adb"><code>%s/packages.adb</code></a></p>\n' "$arch" "$arch"
         printf '  <ul>\n'
         for apk_file in "${arch_dir}"/*.apk; do
             [ -f "$apk_file" ] || continue
             fname="$(basename "$apk_file")"
-            printf '    <li><a href="./%s/%s">%s</a></li>\n' "$arch" "$fname" "$fname"
+            fsize="$(du -h "$apk_file" | awk '{print $1}')"
+            printf '    <li><a href="./%s/%s">%s</a><span class="meta">(%s)</span></li>\n' "$arch" "$fname" "$fname" "$fsize"
         done
         printf '  </ul>\n'
     done

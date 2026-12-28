@@ -4,10 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "OpenWrt version (e.g. 25.12.6 or 'latest' for newest 25.12.x)"
+        description: "OpenWrt version (e.g. 25.12.7 or 'latest' for newest 25.12.x)"
         required: false
         type: string
         default: "latest"
+      strict:
+        description: "Fail build if any package is missing without fallback cache"
+        required: false
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -63,7 +68,7 @@ jobs:
             fi
           fi
 
-          [ -n "$resolved" ] || resolved="${req:-25.12.6}"
+          [ -n "$resolved" ] || resolved="${req:-25.12.7}"
           echo "Resolved OpenWrt version: ${resolved}"
           echo "version=${resolved}" >> "$GITHUB_OUTPUT"
 
@@ -98,17 +103,88 @@ jobs:
             python3 python3-setuptools rsync swig unzip zlib1g-dev \
             file wget curl zstd jq
 
+      - name: Restore OpenWrt SDK Cache
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/sdk
+          key: sdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.subtarget }}-${{ needs.setup.outputs.version }}
+
+      - name: Download OpenWrt SDK on Cache Miss
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          chmod +x ./scripts/download-sdk.sh
+          ./scripts/download-sdk.sh \
+            "${{ matrix.target }}" \
+            "${{ matrix.subtarget }}" \
+            "${{ needs.setup.outputs.version }}"
+
+      - name: Save OpenWrt SDK Cache
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/sdk
+          key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
+
+      - name: Cache SDK Package Downloads (dl)
+        uses: actions/cache@v4
+        with:
+          path: .cache/dl
+          key: sdk-dl-v1-${{ matrix.arch }}-${{ needs.setup.outputs.version }}-${{ hashFiles('config/feeds.conf', 'config/packages.conf', 'packages/**/Makefile') }}
+          restore-keys: |
+            sdk-dl-v1-${{ matrix.arch }}-${{ needs.setup.outputs.version }}-
+
+      - name: Restore Incremental APK Fallback Cache
+        id: apks-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: cached_apks
+          key: feed-apks-v1-${{ matrix.arch }}-${{ needs.setup.outputs.version }}-${{ github.sha }}
+          restore-keys: |
+            feed-apks-v1-${{ matrix.arch }}-${{ needs.setup.outputs.version }}-
+
       - name: Build and Collect APKs
         shell: bash
         env:
           EXPORT_APK_TOOL_DIR: ${{ matrix.export_apk_tool && format('{0}/apk-tool', github.workspace) || '' }}
+          SDK_CACHE_DIR: ${{ github.workspace }}/.cache/sdk
+          SDK_DL_DIR: ${{ github.workspace }}/.cache/dl
+          MANIFEST_OUT: ${{ github.workspace }}/manifest/expected-${{ matrix.arch }}.txt
+          ALLOW_PARTIAL_BUILD: "1"
+          SKIP_FINAL_VERIFY: "1"
         run: |
-          chmod +x ./scripts/build-packages.sh
+          chmod +x ./scripts/*.sh
           ./scripts/build-packages.sh \
             "${{ matrix.target }}" \
             "${{ matrix.subtarget }}" \
             "${{ needs.setup.outputs.version }}" \
             "dist/${{ matrix.arch }}"
+
+      # 参考 OpenWrt-Add 包清单闸门：单包构建/下载失败时优先回填上一版同版本缓存，防止 feed 掉包；
+      # 仅当全部无产出（或手动开启 strict 模式存在无回填缺失）时才中止发布。
+      - name: Verify Package Manifest & Backfill Fallback APKs
+        shell: bash
+        run: |
+          strict_arg=""
+          if [ "${{ inputs.strict }}" = "true" ]; then
+            strict_arg="--strict"
+          fi
+          python3 ./scripts/verify-manifest.py \
+            --expected "manifest/expected-${{ matrix.arch }}.txt" \
+            --apk-dir "dist/${{ matrix.arch }}" \
+            --fallback-dir "cached_apks" \
+            ${strict_arg}
+
+      - name: Save Incremental APK Fallback Cache
+        if: success()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: cached_apks
+          key: feed-apks-v1-${{ matrix.arch }}-${{ needs.setup.outputs.version }}-${{ github.sha }}-${{ github.run_id }}
 
       - name: Upload Architecture APKs
         uses: actions/upload-artifact@v4
@@ -178,3 +254,20 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  cleanup-caches:
+    name: Prune Old CI Caches
+    needs: [build, publish]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Keep Latest Cache per Family
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 ./scripts/prune-actions-cache.py --keep 1 --apply
