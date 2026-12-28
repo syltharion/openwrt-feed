@@ -10,11 +10,12 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict
 
-# 仅清理本仓库 build-feed.yml 拥有的缓存前缀，绝不触碰其它缓存或分支
+# 仅清理本仓库 build-feed.yml 拥有的缓存前缀，绝不触碰其它缓存或分支；
+# 按架构分组（不包含 OpenWrt 版本号），确保小版本升级（如 25.12.7 -> 25.12.8）后旧版本缓存一并清理。
 KEY_PATTERNS = [
     re.compile(r"(?P<family>sdk-v1-[A-Za-z0-9._-]+-(?:x86-64|rockchip-armv8))-[0-9][0-9A-Za-z._-]*"),
-    re.compile(r"(?P<family>sdk-dl-v1-(?:x86_64|aarch64_generic)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{40,64}"),
-    re.compile(r"(?P<family>feed-apks-v1-(?:x86_64|aarch64_generic)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{40}(?:-[0-9]+)?"),
+    re.compile(r"(?P<family>sdk-dl-v1-(?:x86_64|aarch64_generic))-[0-9][0-9A-Za-z._-]*-[0-9a-f]{40,64}"),
+    re.compile(r"(?P<family>feed-apks-v1-(?:x86_64|aarch64_generic))-[0-9][0-9A-Za-z._-]*-[0-9a-f]{40}(?:-[0-9]+)?"),
 ]
 
 
