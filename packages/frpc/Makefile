@@ -15,7 +15,7 @@ define Package/frpc
   SUBMENU:=Web Servers/Proxies
   TITLE:=frpc - fast reverse proxy client (with official UCI config & init)
   URL:=https://github.com/fatedier/frp
-  USERID:=frpc=393:frpc=393
+  USERID:=frpc:frpc
 endef
 
 define Package/frpc/description

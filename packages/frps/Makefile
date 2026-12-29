@@ -15,7 +15,7 @@ define Package/frps
   SUBMENU:=Web Servers/Proxies
   TITLE:=frps - fast reverse proxy server (with official UCI config & init)
   URL:=https://github.com/fatedier/frp
-  USERID:=frps=394:frps=394
+  USERID:=frps:frps
 endef
 
 define Package/frps/description
