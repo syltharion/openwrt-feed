@@ -15,7 +15,9 @@
 | 源码编译 | `kmod-oaf`, `appfilter`, `luci-app-oaf`, `luci-i18n-oaf-zh-cn` | OpenWrt SDK 编译 |
 | 源码编译 | `vlmcsd`, `luci-app-vlmcsd`, `luci-i18n-vlmcsd-zh-cn` | OpenWrt SDK 编译 |
 | 本地打包为 APK | `luci-i18n-mwan3-custom-zh-cn` | `packages/luci-i18n-mwan3-custom-zh-cn` 编译 `.po -> .lmo` |
+| 本地打包为 APK | `luci-app-3cat`, `luci-i18n-3cat-zh-cn` | `packages/luci-app-3cat`（兼容 OpenWrt 25.12 `fwtool.transformHostHints`，高版本覆盖上游损坏包） |
 | 本地打包为 APK | `adguardhome-bin` | `packages/adguardhome-bin` 打包官方预编译二进制至 `/usr/bin/AdGuardHome/AdGuardHome` |
+| 本地打包为 APK | `frpc`, `frps` | `packages/frpc` & `packages/frps` 打包官方 `fatedier/frp` 静态二进制 + OpenWrt 官方配置与启动脚本 |
 | 预编译 APK | `luci-app-adguardhome-tk`, `luci-i18n-adguardhome-tk-zh-cn` | GitHub Releases 预编译 APK |
 | 预编译 APK | `mwan3`, `luci-app-mwan3` | GitHub Releases 预编译 APK |
 | 预编译 APK | `mosdns`, `luci-app-mosdns`, `luci-i18n-mosdns-zh-cn` | GitHub Releases 预编译压缩包 |

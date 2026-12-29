@@ -330,10 +330,16 @@ while IFS= read -r line || [ -n "$line" ]; do
             repo="${ftokens[2]}"
             tag="$(resolve_github_tag "$repo" "${ftokens[3]}" || true)"
             [ -n "$tag" ] || { warn_or_die "Failed to resolve tag for ${repo}"; continue; }
-            # 把正则中的 {ARCH} / {GOARCH} 占位符替换为当前目标架构
+            # 把正则与归档内路径中的 {ARCH} / {GOARCH} / {TAG} / {VER} 占位符替换为当前值
+            clean_ver="${tag#v}"
             asset_regex="${ftokens[4]//\{ARCH\}/${ARCH}}"
             asset_regex="${asset_regex//\{GOARCH\}/${GOARCH}}"
-            tar_member="${ftokens[5]}"
+            asset_regex="${asset_regex//\{TAG\}/${tag}}"
+            asset_regex="${asset_regex//\{VER\}/${clean_ver}}"
+            tar_member="${ftokens[5]//\{ARCH\}/${ARCH}}"
+            tar_member="${tar_member//\{GOARCH\}/${GOARCH}}"
+            tar_member="${tar_member//\{TAG\}/${tag}}"
+            tar_member="${tar_member//\{VER\}/${clean_ver}}"
             dest_file_name="${ftokens[6]}"
 
             src_pkg="${ROOT_DIR}/packages/${pkg_dir}"
