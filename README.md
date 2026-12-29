@@ -19,6 +19,7 @@
 | 预编译 APK | `luci-app-adguardhome-tk`, `luci-i18n-adguardhome-tk-zh-cn` | GitHub Releases 预编译 APK |
 | 预编译 APK | `mwan3`, `luci-app-mwan3` | GitHub Releases 预编译 APK |
 | 预编译 APK | `mosdns`, `luci-app-mosdns`, `luci-i18n-mosdns-zh-cn` | GitHub Releases 预编译压缩包 |
+| 预编译 APK | `ddns-go`, `luci-app-ddns-go`, `luci-i18n-ddns-go-zh-cn` | GitHub Releases 预编译压缩包 |
 | 预编译 APK | `luci-app-cloudflarespeedtest`, `luci-i18n-cloudflarespeedtest-zh-cn` | GitHub Releases 预编译 APK |
 
 ## 构建与容错机制（参考 OpenWrt-Add）
@@ -35,3 +36,8 @@
 - **新增预编译插件**：在 `config/feeds.conf` 添加 `apk-url` / `apk-release` / `apk-tarball` 行，并在 YAOF 的 `custom/packages.conf` 中加上对应 `!pkg` 必填包名。
 - **新增源码编译插件**：在 `config/feeds.conf` 添加 `src-git` / `pkg-git` / `pkg-sparse`，在 `config/packages.conf` 添加编译目标，再在 YAOF 的 `custom/packages.conf` 中加上对应 `!pkg` 必填包名。
 - **持久化签名密钥**：在仓库 Secrets 配置 `APK_SIGNING_KEY`（ECDSA 私钥 PEM），确保每次重建公钥不变，已刷机路由器可直接 `apk update && apk upgrade`。
+- **维护 OAF 合并特征库（`oaf/`）**：`oaf/feature.bin` 以 `oaf/orig_26.06.10.bin` 为底座融合去重 `appdpi.rulepack` 生成，编译 `appfilter` 时由 `scripts/build-packages.sh` 自动注入至 `/etc/fwxd/feature.bin`。同步上游规则库更新只需执行：
+  ```bash
+  python3 oaf/build_feature_bin.py --fetch
+  python3 oaf/build_feature_bin.py --verify oaf/feature.bin
+  ```

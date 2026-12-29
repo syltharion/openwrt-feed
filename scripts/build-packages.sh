@@ -554,6 +554,12 @@ EOF
             continue
         fi
 
+        # 若仓库内维护了自定义合并版 OAF 特征库（oaf/feature.bin），在编译 appfilter 前自动覆盖注入
+        if [ "${feed}:${subdir}" = "oaf:open-app-filter" ] && [ -f "${ROOT_DIR}/oaf/feature.bin" ]; then
+            log "Injecting custom OAF feature library: oaf/feature.bin -> ${pkg_path}/files/feature.bin"
+            cp -f "${ROOT_DIR}/oaf/feature.bin" "${pkg_path}/files/feature.bin"
+        fi
+
         # 若该包需要 po2lmo 工具编译翻译且尚未编出，则先编宿主机版 luci-base
         if grep -q 'po2lmo' "${pkg_path}/Makefile" 2>/dev/null && [ ! -x "${SDK_DIR}/staging_dir/hostpkg/bin/po2lmo" ] && [ ! -x "${SDK_DIR}/staging_dir/host/bin/po2lmo" ]; then
             log "Building luci-base host tool (po2lmo)..."

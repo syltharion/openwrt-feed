@@ -18,6 +18,7 @@ on:
       - main
     paths:
       - "config/**"
+      - "oaf/**"
       - "packages/**"
       - "scripts/**"
       - ".github/workflows/build-feed.yml"
