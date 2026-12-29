@@ -3,10 +3,10 @@
 
 功能：
 1. 对比预期包清单 (--expected) 与本次实际产出的 .apk 目录 (--apk-dir)；
-2. 若个别包本次编译/下载失败，优先从同架构、同 OpenWrt 版本的上一版缓存 (--fallback-dir)
-   中回填，防止线上 feed 掉包，同时输出 ::warning:: 提醒；
-3. 将本次完整有效的 .apk 同步回写到 --fallback-dir（同包名自动替换旧版，避免缓存膨胀）；
-4. 仅当「预期包一个都未产出」或开启 --strict 且仍有未覆盖包时退出非零，拒绝发布空/残缺源。
+2. 任意预期包最终缺失（未产出且无回填）时一律退出非零（GitHub Actions 标红失败），绝不发布残缺源；
+3. 默认要求全部预期包均为本次新鲜产出；仅在显式传入 --allow-fallback（如每周定时重编或手动勾选）
+   时，允许个别编译/下载抖动的包从同架构、同 OpenWrt 版本的上一版缓存 (--fallback-dir) 回填并告警；
+4. 校验通过后，将本次完整有效的 .apk 同步回写到 --fallback-dir（同包名自动替换旧版，避免缓存膨胀）。
 """
 
 import argparse
@@ -74,7 +74,7 @@ def main() -> int:
     ap.add_argument("--expected", required=True, help="预期包清单文件（每行一个包名）")
     ap.add_argument("--apk-dir", required=True, help="本次产出的 .apk 目录")
     ap.add_argument("--fallback-dir", default="", help="上一版成功产物缓存目录（同架构+同 OpenWrt 版本）")
-    ap.add_argument("--strict", action="store_true", help="严格模式：任意预期包缺失（且无回填）即失败")
+    ap.add_argument("--allow-fallback", action="store_true", help="允许本次失败的包用同版本缓存回填（仍不允许缺失包）")
     args = ap.parse_args()
 
     expected = load_list(args.expected)
@@ -92,7 +92,7 @@ def main() -> int:
             fresh.append(pkg)
             continue
 
-        fb_matches = find_apks_for_pkg(fallback_dir, pkg) if fallback_dir else []
+        fb_matches = find_apks_for_pkg(fallback_dir, pkg) if (args.allow_fallback and fallback_dir) else []
         if fb_matches:
             chosen = fb_matches[-1]
             dst = apk_dir / chosen.name
@@ -107,15 +107,13 @@ def main() -> int:
 
     if carried:
         print("::warning::以下包本次构建/下载失败，已从上一版同版本缓存回填: " + ", ".join(carried))
-    if missing:
-        print("::warning::以下包本次未产出且无可用缓存回填: " + ", ".join(missing))
 
     if covered == 0:
         print("::error::预期包一个都未产出，拒绝发布空软件源")
         return 1
 
-    if args.strict and missing:
-        print("::error::严格模式下存在未产出包: " + ", ".join(missing))
+    if missing:
+        print("::error::以下预期包缺失（本次未产出且未回填），构建失败并拒绝发布: " + ", ".join(missing))
         return 1
 
     if fallback_dir is not None:

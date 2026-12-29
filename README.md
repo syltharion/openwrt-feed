@@ -29,7 +29,7 @@
 - **OpenWrt SDK 缓存**（`sdk-v1-*`）：按架构与 OpenWrt 完整版本号缓存官方 SDK 压缩包，首次下载成功后立即保存，后续运行秒级复用。
 - **源码下载缓存**（`sdk-dl-v1-*`）：缓存 SDK `dl/` 目录，减少重复拉取上游源码包。
 - **同名包版本对齐**（`scripts/fix-colliding-release.sh`）：源码编译前自动比对 OpenWrt 官方源同名包，版本相同时将 `PKG_RELEASE` 提升到 `上游 + 1`，防止 `apk` 选错上游包；同时检测预编译 APK 版本是否落后于上游并告警。
-- **清单闸门与增量回填**（`scripts/verify-manifest.py` + `feed-apks-v1-*`）：单包编译或下载抖动失败时，优先从同架构、同 OpenWrt 版本的上一版缓存回填（防止 `kmod-*` vermagic 错配，且线上源不掉包）；全部无产出或手动勾选 `strict` 时拒绝发布。
+- **清单闸门与增量回填**（`scripts/verify-manifest.py` + `feed-apks-v1-*`）：任意预期包缺失一律失败红叉并拒绝发布；`push` 与默认手动触发要求全部包本次新鲜产出，仅每周定时重编（或手动勾选 `allow_fallback`）允许单包抖动时从同架构、同 OpenWrt 版本的上一版缓存回填保活。
 - **索引容错与签名校验**（`scripts/publish-index.sh`）：`apk mkndx` 遇损坏 `.apk` 自动剔除重试，并通过公钥强制验证 `packages.adb` 签名。
 - **自动清理旧缓存**（`scripts/prune-actions-cache.py`）：每次运行结束后按缓存族仅保留最新 1 份，防止 Actions 缓存膨胀。
 

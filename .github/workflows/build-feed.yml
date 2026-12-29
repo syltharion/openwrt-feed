@@ -8,8 +8,8 @@ on:
         required: false
         type: string
         default: "latest"
-      strict:
-        description: "Fail build if any package is missing without fallback cache"
+      allow_fallback:
+        description: "Allow backfilling failed packages from same-version cache (missing packages still fail)"
         required: false
         type: boolean
         default: false
@@ -164,20 +164,20 @@ jobs:
             "${{ needs.setup.outputs.version }}" \
             "dist/${{ matrix.arch }}"
 
-      # 参考 OpenWrt-Add 包清单闸门：单包构建/下载失败时优先回填上一版同版本缓存，防止 feed 掉包；
-      # 仅当全部无产出（或手动开启 strict 模式存在无回填缺失）时才中止发布。
+      # 包清单闸门：任意预期包缺失一律标红失败并拒绝发布；
+      # push / 默认手动触发要求全部包均为本次新鲜产出；仅定时重编（或手动勾选 allow_fallback）允许使用同版本缓存回填保活。
       - name: Verify Package Manifest & Backfill Fallback APKs
         shell: bash
         run: |
-          strict_arg=""
-          if [ "${{ inputs.strict }}" = "true" ]; then
-            strict_arg="--strict"
+          fallback_arg=""
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.allow_fallback }}" = "true" ]; then
+            fallback_arg="--allow-fallback"
           fi
           python3 ./scripts/verify-manifest.py \
             --expected "manifest/expected-${{ matrix.arch }}.txt" \
             --apk-dir "dist/${{ matrix.arch }}" \
             --fallback-dir "cached_apks" \
-            ${strict_arg}
+            ${fallback_arg}
 
       - name: Save Incremental APK Fallback Cache
         if: success()
